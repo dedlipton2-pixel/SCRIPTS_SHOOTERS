@@ -1,0 +1,833 @@
+-- ============================================================
+--  UNIVERSAL SHOOTER SCRIPT  v1.6
+--  🎨 Супер-красивое меню | ⌨️ Toggle+Hold режимы
+--  👁 ESP только в раунде, только врагов | 🎯 Aimbot по врагам
+-- ============================================================
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService      = game:GetService("TweenService")
+local Lighting          = game:GetService("Lighting")
+local LocalPlayer       = Players.LocalPlayer
+local Camera            = workspace.CurrentCamera
+
+-- ============================================================
+--  1) AUTO ANTI-BAN / ANTI-KICK
+-- ============================================================
+do
+    pcall(function()
+        local mt = getrawmetatable(game)
+        local old = mt.__namecall
+        setreadonly(mt, false)
+        mt.__namecall = newcclosure(function(self, ...)
+            local m = getnamecallmethod()
+            if m == "Kick" or m == "kick" then return end
+            return old(self, ...)
+        end)
+        setreadonly(mt, true)
+    end)
+    pcall(function() LocalPlayer.Kick = function() end end)
+end
+
+-- ============================================================
+--  2) AUTO ANTI-FLING
+-- ============================================================
+do
+    local function hook(char)
+        local root = char:WaitForChild("HumanoidRootPart", 5)
+        if not root then return end
+        root:GetPropertyChangedSignal("Velocity"):Connect(function() root.Velocity = Vector3.zero end)
+        root:GetPropertyChangedSignal("AssemblyLinearVelocity"):Connect(function() root.AssemblyLinearVelocity = Vector3.zero end)
+        root:GetPropertyChangedSignal("RotVelocity"):Connect(function() pcall(function() root.RotVelocity = Vector3.zero end) end)
+    end
+    if LocalPlayer.Character then hook(LocalPlayer.Character) end
+    LocalPlayer.CharacterAdded:Connect(hook)
+end
+
+-- ============================================================
+--  3) ОПРЕДЕЛЕНИЕ РАУНДА
+-- ============================================================
+local roundActive = false
+local ROUND_FLAGS = { "RoundStatus","InRound","IsRound","GameState","RoundInProgress","RoundActive","MatchState","RoundState" }
+
+local function checkFlag(container)
+    if not container then return false end
+    for _, name in ipairs(ROUND_FLAGS) do
+        local obj = container:FindFirstChild(name, true)
+        if obj then
+            if obj:IsA("BoolValue") then return obj.Value end
+            if obj:IsA("StringValue") then
+                local v = obj.Value:lower()
+                if v:find("play") or v:find("active") or v:find("fight") then return true end
+                if v:find("intermission") or v:find("wait") or v:find("lobby") or v:find("end") then return false end
+            end
+            if obj:IsA("IntValue") then return obj.Value > 0 end
+        end
+    end
+    return false
+end
+
+local function isInRound()
+    local char = LocalPlayer.Character
+    if char and char:FindFirstChildOfClass("Tool") then return true end
+    if checkFlag(workspace) then return true end
+    if checkFlag(ReplicatedStorage) then return true end
+    return false
+end
+
+task.spawn(function()
+    while true do roundActive = isInRound(); task.wait(0.2) end
+end)
+
+-- ============================================================
+--  4) ПРОВЕРКА «ВРАГ ИЛИ СВОЙ»
+-- ============================================================
+local function isEnemy(plr)
+    if plr == LocalPlayer then return false end
+    if plr.Team and LocalPlayer.Team and plr.Team == LocalPlayer.Team then return false end
+    return true
+end
+
+-- ============================================================
+--  5) ESP (только в раунде, только врагов)
+-- ============================================================
+local espEnabled = false
+local espObjects = {}
+
+local function shouldTrack(player)
+    if player == LocalPlayer then return false end
+    if not player.Character then return false end
+    local hum = player.Character:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    if not isEnemy(player) then return false end
+    return true
+end
+
+local function shouldShow(player)
+    if not espEnabled then return false end
+    if not roundActive then return false end
+    return shouldTrack(player)
+end
+
+local function createESP(player)
+    if espObjects[player] then return end
+    if not player.Character then return end
+
+    local hl = Instance.new("Highlight")
+    hl.FillColor = Color3.fromRGB(255, 40, 40)
+    hl.FillTransparency = 0.55
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Enabled = false
+    hl.Parent = player.Character
+
+    local head = player.Character:FindFirstChild("Head")
+    local bb
+    if head then
+        bb = Instance.new("BillboardGui")
+        bb.Size = UDim2.new(0, 200, 0, 40)
+        bb.StudsOffset = Vector3.new(0, 2.5, 0)
+        bb.AlwaysOnTop = true
+        bb.Enabled = false
+        bb.Parent = head
+        local nm = Instance.new("TextLabel", bb)
+        nm.Size = UDim2.new(1, 0, 1, 0)
+        nm.BackgroundTransparency = 1
+        nm.Text = "☠ " .. player.Name
+        nm.TextColor3 = Color3.fromRGB(255, 80, 80)
+        nm.TextStrokeTransparency = 0
+        nm.TextScaled = true
+        nm.Font = Enum.Font.GothamBold
+    end
+    espObjects[player] = {hl = hl, bb = bb}
+end
+
+local function removeESP(player)
+    if espObjects[player] then
+        if espObjects[player].hl then espObjects[player].hl:Destroy() end
+        if espObjects[player].bb then espObjects[player].bb:Destroy() end
+        espObjects[player] = nil
+    end
+end
+
+local function toggleESP(state) espEnabled = state end
+
+Players.PlayerRemoving:Connect(function(plr) removeESP(plr) end)
+
+-- Цикл обновления видимости ESP
+task.spawn(function()
+    while true do
+        if espEnabled and roundActive then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if shouldTrack(plr) and not espObjects[plr] then
+                    createESP(plr)
+                end
+            end
+        end
+        for plr, objs in pairs(espObjects) do
+            local show = shouldShow(plr)
+            if objs.hl then objs.hl.Enabled = show end
+            if objs.bb then objs.bb.Enabled = show end
+        end
+        task.wait(0.2)
+    end
+end)
+
+-- ============================================================
+--  6) AIMBOT (по врагам, широкий обзор)
+-- ============================================================
+local aimbotEnabled = false
+local aimbotSmooth  = 0.28
+local aimbotPart    = "Head"
+local aimbotFOV     = 800
+local aimbotMaxDist = 500
+local aimbotBehindPen = 5000
+
+local function getClosestTarget()
+    local best, bestScore = nil, math.huge
+    local center = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+    local camPos = Camera.CFrame.Position
+    local camLook = Camera.CFrame.LookVector
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isEnemy(plr) and plr.Character then
+            local part = plr.Character:FindFirstChild(aimbotPart)
+            if part then
+                local worldDist = (part.Position - camPos).Magnitude
+                if worldDist <= aimbotMaxDist then
+                    local dot = camLook:Dot((part.Position - camPos).Unit)
+                    local score
+                    if dot < 0 then
+                        score = aimbotBehindPen + worldDist
+                    else
+                        local sp = Camera:WorldToViewportPoint(part.Position)
+                        local sd = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                        if sd <= aimbotFOV then score = sd + worldDist * 0.1 else score = math.huge end
+                    end
+                    if score < bestScore then bestScore = score; best = part end
+                end
+            end
+        end
+    end
+    return best
+end
+
+RunService.RenderStepped:Connect(function()
+    if not aimbotEnabled or not roundActive then return end
+    local target = getClosestTarget()
+    if target then
+        Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(Camera.CFrame.Position, target.Position), aimbotSmooth)
+    end
+end)
+
+-- ============================================================
+--  7) AUTO-SHOOT
+-- ============================================================
+local autoShootEnabled = false
+local fireRate = 0.5
+local lastShot = 0
+local shootingInProgress = false
+local ScreenGui
+
+local function doOneShot()
+    shootingInProgress = true
+    local char = LocalPlayer.Character
+    local tool = char and char:FindFirstChildOfClass("Tool")
+    if tool then
+        pcall(function() tool:Activate() end)
+        task.delay(0.15, function() shootingInProgress = false end)
+        return
+    end
+    if typeof(mouse1click) == "function" then
+        if ScreenGui then ScreenGui.Enabled = false end
+        pcall(mouse1click)
+        task.delay(0.05, function() if ScreenGui then ScreenGui.Enabled = true end; shootingInProgress = false end)
+        return
+    end
+    if typeof(mouse1press) == "function" then
+        if ScreenGui then ScreenGui.Enabled = false end
+        pcall(mouse1press); task.wait(0.005); pcall(mouse1release)
+        task.delay(0.05, function() if ScreenGui then ScreenGui.Enabled = true end; shootingInProgress = false end)
+        return
+    end
+    shootingInProgress = false
+end
+
+RunService.Heartbeat:Connect(function()
+    if not autoShootEnabled or not roundActive then return end
+    if tick() - lastShot < fireRate then return end
+    lastShot = tick()
+    doOneShot()
+end)
+
+-- ============================================================
+--  8) ОКЕАН
+-- ============================================================
+local oceanEnabled = false
+local oceanFolder, seaPart, oceanConn, oceanMoveConn
+
+local function startOcean()
+    if oceanEnabled then return end
+    oceanEnabled = true
+    oceanFolder = Instance.new("Folder"); oceanFolder.Name = "BeautifulOcean"; oceanFolder.Parent = workspace
+    seaPart = Instance.new("Part")
+    seaPart.Size = Vector3.new(1000,1,1000); seaPart.Position = Vector3.new(0,-10,0)
+    seaPart.Anchored = true; seaPart.CanCollide = false
+    seaPart.Material = Enum.Material.Water; seaPart.Color = Color3.fromRGB(0,130,170)
+    seaPart.Transparency = 0.3; seaPart.Parent = oceanFolder
+    local sheen = Instance.new("Part")
+    sheen.Size = Vector3.new(1000,0.5,1000); sheen.Position = Vector3.new(0,-9.5,0)
+    sheen.Anchored = true; sheen.CanCollide = false
+    sheen.Material = Enum.Material.Neon; sheen.Color = Color3.fromRGB(120,220,255)
+    sheen.Transparency = 0.85; sheen.Parent = oceanFolder
+    seaPart:SetAttribute("SheenRef", sheen)
+    Lighting.FogEnd = 5000; Lighting.FogColor = Color3.fromRGB(140,200,230)
+    Lighting.OutdoorAmbient = Color3.fromRGB(120,180,220); Lighting.Brightness = 3
+    local t = 0
+    oceanConn = RunService.Heartbeat:Connect(function(dt)
+        if not seaPart or not seaPart.Parent then return end
+        t = t + dt
+        seaPart.Transparency = 0.25 + 0.12*math.sin(t*1.4)
+        seaPart.Color = Color3.fromRGB(0, 120+math.floor(30*math.sin(t)), 160+math.floor(40*math.cos(t*0.8)))
+        if sheen and sheen.Parent then
+            sheen.Transparency = 0.75 + 0.15*math.sin(t*2)
+        end
+    end)
+    oceanMoveConn = RunService.RenderStepped:Connect(function()
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root and seaPart and seaPart.Parent then
+            seaPart.Position = Vector3.new(root.Position.X, -10, root.Position.Z)
+            local s = seaPart:GetAttribute("SheenRef")
+            if s and s.Parent then s.Position = Vector3.new(root.Position.X, -9.5, root.Position.Z) end
+        end
+    end)
+end
+
+local function stopOcean()
+    if not oceanEnabled then return end
+    oceanEnabled = false
+    if oceanConn then oceanConn:Disconnect() end
+    if oceanMoveConn then oceanMoveConn:Disconnect() end
+    if oceanFolder then oceanFolder:Destroy() end
+    seaPart = nil
+end
+
+-- ============================================================
+--  9) СУПЕР-КРАСИВОЕ МЕНЮ
+-- ============================================================
+local existing = LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("ShooterMenu")
+if existing then existing:Destroy() end
+
+ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "ShooterMenu"; ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true; ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ==================== ТЕНЬ ====================
+local shadow = Instance.new("Frame")
+shadow.Size = UDim2.new(0, 360, 0, 540)
+shadow.Position = UDim2.new(0, 24, 0, 24)
+shadow.BackgroundColor3 = Color3.new(0, 0, 0)
+shadow.BackgroundTransparency = 0.5
+shadow.BorderSizePixel = 0
+shadow.ZIndex = 0
+shadow.Parent = ScreenGui
+Instance.new("UICorner", shadow).CornerRadius = UDim.new(0, 16)
+
+-- ==================== ОСНОВНАЯ ПАНЕЛЬ ====================
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 360, 0, 540)
+MainFrame.Position = UDim2.new(0, 20, 0, 20)
+MainFrame.BackgroundColor3 = Color3.fromRGB(12, 12, 20)
+MainFrame.BorderSizePixel = 0
+MainFrame.ZIndex = 1
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 16)
+
+-- Пульсирующая граница
+local mainStroke = Instance.new("UIStroke", MainFrame)
+mainStroke.Color = Color3.fromRGB(120, 80, 255)
+mainStroke.Thickness = 2
+mainStroke.Transparency = 0.3
+task.spawn(function()
+    local t = 0
+    while MainFrame.Parent do
+        t = t + 0.04
+        mainStroke.Transparency = 0.4 + 0.25 * math.sin(t)
+        task.wait(0.04)
+    end
+end)
+
+-- ==================== ШАПКА ====================
+local TitleBar = Instance.new("Frame")
+TitleBar.Size = UDim2.new(1, 0, 0, 62)
+TitleBar.BackgroundColor3 = Color3.fromRGB(20, 18, 35)
+TitleBar.BorderSizePixel = 0
+TitleBar.ZIndex = 2
+TitleBar.Parent = MainFrame
+Instance.new("UICorner", TitleBar).CornerRadius = UDim.new(0, 16)
+local fix = Instance.new("Frame", TitleBar)
+fix.Size = UDim2.new(1,0,0,20); fix.Position = UDim2.new(0,0,1,-20)
+fix.BackgroundColor3 = Color3.fromRGB(20,18,35); fix.BorderSizePixel = 0
+
+local titleGradient = Instance.new("UIGradient", TitleBar)
+titleGradient.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 200, 255)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 0, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 150)),
+}
+titleGradient.Rotation = 30
+
+-- Декоративная полоска сверху
+local deco = Instance.new("Frame")
+deco.Size = UDim2.new(1, -60, 0, 3)
+deco.Position = UDim2.new(0, 30, 0, 0)
+deco.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+deco.BorderSizePixel = 0
+deco.ZIndex = 3
+deco.Parent = TitleBar
+Instance.new("UICorner", deco).CornerRadius = UDim.new(1, 0)
+local decoGrad = Instance.new("UIGradient", deco)
+decoGrad.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 255, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 200)),
+}
+decoGrad.Transparency = NumberSequence.new{
+    NumberSequenceKeypoint.new(0, 1),
+    NumberSequenceKeypoint.new(0.5, 0),
+    NumberSequenceKeypoint.new(1, 1),
+}
+
+-- Заголовок с градиентом
+local Title = Instance.new("TextLabel")
+Title.Text = "⚡  SHOOTER  HUB  ⚡"
+Title.Size = UDim2.new(1, -90, 0, 34)
+Title.Position = UDim2.new(0, 18, 0, 8)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextScaled = true
+Title.Font = Enum.Font.GothamBlack
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.ZIndex = 3
+Title.Parent = TitleBar
+local titleTextGrad = Instance.new("UIGradient", Title)
+titleTextGrad.Color = ColorSequence.new{
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 255, 255)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(200, 100, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 100, 200)),
+}
+
+-- Подзаголовок
+local Subtitle = Instance.new("TextLabel")
+Subtitle.Text = "v1.6  •  Round-Only ESP  •  Hold Mode"
+Subtitle.Size = UDim2.new(1, -20, 0, 16)
+Subtitle.Position = UDim2.new(0, 18, 0, 40)
+Subtitle.BackgroundTransparency = 1
+Subtitle.TextColor3 = Color3.fromRGB(180, 180, 220)
+Subtitle.TextScaled = true
+Subtitle.Font = Enum.Font.Gotham
+Subtitle.TextXAlignment = Enum.TextXAlignment.Left
+Subtitle.ZIndex = 3
+Subtitle.Parent = TitleBar
+
+-- Кнопка свернуть
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 32, 0, 32)
+CloseBtn.Position = UDim2.new(1, -42, 0, 10)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(60, 20, 40)
+CloseBtn.Text = "—"
+CloseBtn.TextColor3 = Color3.new(1,1,1)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextScaled = true
+CloseBtn.ZIndex = 3
+CloseBtn.Parent = TitleBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 8)
+
+-- Анимация градиента в шапке
+task.spawn(function()
+    local t = 0
+    while Title.Parent do
+        t = t + 0.01
+        titleTextGrad.Rotation = (t * 25) % 360
+        task.wait(0.03)
+    end
+end)
+
+-- ==================== КОНТЕНТ ====================
+local Content = Instance.new("ScrollingFrame")
+Content.Size = UDim2.new(1, -20, 1, -120)
+Content.Position = UDim2.new(0, 10, 0, 70)
+Content.BackgroundTransparency = 1
+Content.BorderSizePixel = 0
+Content.ScrollBarThickness = 4
+Content.ScrollBarImageColor3 = Color3.fromRGB(120, 100, 200)
+Content.CanvasSize = UDim2.new(0, 0, 0, 0)
+Content.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Content.ZIndex = 2
+Content.Parent = MainFrame
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = Content
+
+-- Drag
+local dragging, dragStart, startPos
+TitleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true; dragStart = input.Position; startPos = MainFrame.Position
+    end
+end)
+TitleBar.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local d = input.Position - dragStart
+        MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        shadow.Position = MainFrame.Position + UDim2.new(0, 4, 0, 4)
+    end
+end)
+
+-- Свернуть
+local minimized = false
+local originalSize = MainFrame.Size
+CloseBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    TweenService:Create(MainFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quad), {
+        Size = minimized and UDim2.new(0, 360, 0, 62) or originalSize
+    }):Play()
+    TweenService:Create(shadow, TweenInfo.new(0.3, Enum.EasingStyle.Quad), {
+        Size = minimized and UDim2.new(0, 360, 0, 62) or UDim2.new(0, 360, 0, 540)
+    }):Play()
+    Content.Visible = not minimized
+    CloseBtn.Text = minimized and "+" or "—"
+end)
+
+-- ==================== КЕЙБИНДЫ ====================
+local toggles = {}
+local listeningToggle = nil
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+    if listeningToggle then
+        if input.KeyCode == Enum.KeyCode.Escape then
+            listeningToggle.cancelBind()
+        elseif input.KeyCode == Enum.KeyCode.Backspace then
+            listeningToggle.setKey(nil); listeningToggle = nil
+        else
+            for _, t in ipairs(toggles) do
+                if t ~= listeningToggle and t.getKey() == input.KeyCode.Name then t.setKey(nil) end
+            end
+            listeningToggle.setKey(input.KeyCode.Name); listeningToggle = nil
+        end
+        return
+    end
+
+    for _, t in ipairs(toggles) do
+        if t.getKey() == input.KeyCode.Name then
+            t.press(); break
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    for _, t in ipairs(toggles) do
+        if t.getKey() == input.KeyCode.Name then
+            t.release(); break
+        end
+    end
+end)
+
+-- ==================== ФАБРИКА ТОГГЛОВ ====================
+local function createToggle(cfg)
+    local manualState = cfg.default or false
+    local holdState = false
+    local mode = "Toggle"   -- Toggle | Hold
+    local keybind = nil
+    local accent = cfg.accent or Color3.fromRGB(0, 255, 200)
+
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -6, 0, 52)
+    row.BackgroundColor3 = Color3.fromRGB(22, 22, 34)
+    row.BorderSizePixel = 0
+    row.LayoutOrder = cfg.order or 0
+    row.ZIndex = 2
+    row.Parent = Content
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 10)
+    local rowStroke = Instance.new("UIStroke", row)
+    rowStroke.Color = Color3.fromRGB(50, 50, 70); rowStroke.Thickness = 1
+
+    -- Иконка
+    local iconBg = Instance.new("Frame")
+    iconBg.Size = UDim2.new(0, 32, 0, 32)
+    iconBg.Position = UDim2.new(0, 8, 0.5, -16)
+    iconBg.BackgroundColor3 = accent
+    iconBg.BackgroundTransparency = 0.75
+    iconBg.BorderSizePixel = 0
+    iconBg.ZIndex = 3
+    iconBg.Parent = row
+    Instance.new("UICorner", iconBg).CornerRadius = UDim.new(0, 8)
+
+    local icon = Instance.new("TextLabel")
+    icon.Size = UDim2.new(1, 0, 1, 0)
+    icon.BackgroundTransparency = 1
+    icon.Text = cfg.icon or "•"
+    icon.TextScaled = true
+    icon.Font = Enum.Font.GothamBold
+    icon.ZIndex = 4
+    icon.Parent = iconBg
+
+    -- Название
+    local name = Instance.new("TextLabel")
+    name.Size = UDim2.new(1, -190, 1, 0)
+    name.Position = UDim2.new(0, 48, 0, 0)
+    name.BackgroundTransparency = 1
+    name.Text = cfg.name
+    name.TextScaled = true
+    name.TextColor3 = Color3.fromRGB(230, 230, 245)
+    name.Font = Enum.Font.GothamMedium
+    name.TextXAlignment = Enum.TextXAlignment.Left
+    name.ZIndex = 3
+    name.Parent = row
+
+    -- Кнопка режима (T/H)
+    local modeBtn = Instance.new("TextButton")
+    modeBtn.Size = UDim2.new(0, 24, 0, 26)
+    modeBtn.Position = UDim2.new(1, -138, 0.5, -13)
+    modeBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 54)
+    modeBtn.Text = "T"
+    modeBtn.TextColor3 = Color3.fromRGB(140, 140, 170)
+    modeBtn.Font = Enum.Font.GothamBold
+    modeBtn.TextScaled = true
+    modeBtn.ZIndex = 3
+    modeBtn.Parent = row
+    Instance.new("UICorner", modeBtn).CornerRadius = UDim.new(0, 6)
+
+    -- Кнопка кейбинда
+    local keyBtn = Instance.new("TextButton")
+    keyBtn.Size = UDim2.new(0, 48, 0, 26)
+    keyBtn.Position = UDim2.new(1, -108, 0.5, -13)
+    keyBtn.BackgroundColor3 = Color3.fromRGB(38, 38, 54)
+    keyBtn.Text = "—"
+    keyBtn.TextColor3 = Color3.fromRGB(140, 140, 170)
+    keyBtn.Font = Enum.Font.GothamBold
+    keyBtn.TextScaled = true
+    keyBtn.ZIndex = 3
+    keyBtn.Parent = row
+    Instance.new("UICorner", keyBtn).CornerRadius = UDim.new(0, 6)
+
+    -- Переключатель
+    local indicator = Instance.new("Frame")
+    indicator.Size = UDim2.new(0, 42, 0, 22)
+    indicator.Position = UDim2.new(1, -52, 0.5, -11)
+    indicator.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
+    indicator.BorderSizePixel = 0
+    indicator.ZIndex = 3
+    indicator.Parent = row
+    Instance.new("UICorner", indicator).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 18, 0, 18)
+    knob.Position = UDim2.new(0, 2, 0.5, -9)
+    knob.BackgroundColor3 = Color3.fromRGB(220, 220, 235)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 4
+    knob.Parent = indicator
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function getEffective() return manualState or holdState end
+
+    local function render()
+        local s = getEffective()
+        TweenService:Create(knob, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Position = s and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+        }):Play()
+        TweenService:Create(indicator, TweenInfo.new(0.2), {
+            BackgroundColor3 = s and accent or Color3.fromRGB(50, 50, 65)
+        }):Play()
+        TweenService:Create(rowStroke, TweenInfo.new(0.2), {
+            Color = s and accent or Color3.fromRGB(50, 50, 70),
+            Transparency = s and 0.2 or 0
+        }):Play()
+    end
+    render()
+
+    local t = {}
+    function t.getKey() return keybind end
+    function t.setKey(k)
+        keybind = k
+        keyBtn.Text = k or "—"
+        keyBtn.TextColor3 = k and Color3.fromRGB(0, 255, 200) or Color3.fromRGB(140, 140, 170)
+    end
+    function t.cancelBind()
+        keyBtn.Text = keybind or "—"
+        keyBtn.TextColor3 = keybind and Color3.fromRGB(0, 255, 200) or Color3.fromRGB(140, 140, 170)
+        listeningToggle = nil
+    end
+    function t.toggle()
+        manualState = not manualState
+        render()
+        if cfg.callback then cfg.callback(getEffective()) end
+    end
+    function t.press()
+        if mode == "Hold" then
+            holdState = true
+            render()
+            if cfg.callback then cfg.callback(getEffective()) end
+        else
+            t.toggle()
+        end
+    end
+    function t.release()
+        if mode == "Hold" and holdState then
+            holdState = false
+            render()
+            if cfg.callback then cfg.callback(getEffective()) end
+        end
+    end
+
+    keyBtn.MouseButton1Click:Connect(function()
+        if listeningToggle and listeningToggle ~= t then listeningToggle.cancelBind() end
+        listeningToggle = t
+        keyBtn.Text = "..."
+        keyBtn.TextColor3 = Color3.fromRGB(255, 200, 60)
+    end)
+
+    modeBtn.MouseButton1Click:Connect(function()
+        if mode == "Toggle" then
+            mode = "Hold"
+            modeBtn.Text = "H"
+            modeBtn.TextColor3 = Color3.fromRGB(255, 170, 60)
+        else
+            mode = "Toggle"
+            modeBtn.Text = "T"
+            modeBtn.TextColor3 = Color3.fromRGB(140, 140, 170)
+            if holdState then
+                holdState = false; render()
+                if cfg.callback then cfg.callback(getEffective()) end
+            end
+        end
+    end)
+
+    -- Клик по всей строке (кроме кнопок) = toggle
+    local rowBtn = Instance.new("TextButton")
+    rowBtn.Size = UDim2.new(1, -180, 1, 0)
+    rowBtn.BackgroundTransparency = 1
+    rowBtn.Text = ""
+    rowBtn.ZIndex = 2
+    rowBtn.Parent = row
+    rowBtn.MouseButton1Click:Connect(function()
+        if shootingInProgress then return end
+        t.toggle()
+    end)
+
+    -- Hover
+    row.MouseEnter:Connect(function()
+        TweenService:Create(row, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(32, 32, 48)}):Play()
+    end)
+    row.MouseLeave:Connect(function()
+        TweenService:Create(row, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(22, 22, 34)}):Play()
+    end)
+
+    table.insert(toggles, t)
+    return t
+end
+
+-- Заголовок секции с полоской
+local function createSection(text, order)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -6, 0, 24)
+    frame.BackgroundTransparency = 1
+    frame.LayoutOrder = order or 0
+    frame.ZIndex = 2
+    frame.Parent = Content
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(0, 4, 0, 14)
+    bar.Position = UDim2.new(0, 6, 0.5, -7)
+    bar.BackgroundColor3 = Color3.fromRGB(150, 100, 255)
+    bar.BorderSizePixel = 0
+    bar.ZIndex = 3
+    bar.Parent = frame
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -20, 1, 0)
+    lbl.Position = UDim2.new(0, 18, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Color3.fromRGB(150, 140, 200)
+    lbl.TextScaled = true
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 3
+    lbl.Parent = frame
+end
+
+-- ==================== ТОГГЛЫ ====================
+createSection("COMBAT", 1)
+createToggle({ name = "Aimbot", icon = "🎯", default = false, order = 2,
+    accent = Color3.fromRGB(255, 170, 0), callback = function(s) aimbotEnabled = s end })
+createToggle({ name = "Auto-Shoot", icon = "🔫", default = false, order = 3,
+    accent = Color3.fromRGB(255, 60, 140), callback = function(s) autoShootEnabled = s end })
+createSection("VISUALS", 4)
+createToggle({ name = "ESP (только в раунде)", icon = "👁", default = false, order = 5,
+    accent = Color3.fromRGB(255, 60, 60), callback = toggleESP })
+createToggle({ name = "Красивый океан", icon = "🌊", default = false, order = 6,
+    accent = Color3.fromRGB(0, 180, 255), callback = function(s) if s then startOcean() else stopOcean() end end })
+
+-- ==================== ФУТЕР ====================
+local RoundLabel = Instance.new("TextLabel")
+RoundLabel.Size = UDim2.new(1, -20, 0, 26)
+RoundLabel.Position = UDim2.new(0, 10, 1, -70)
+RoundLabel.BackgroundColor3 = Color3.fromRGB(22, 22, 34)
+RoundLabel.BorderSizePixel = 0
+RoundLabel.Text = "⏳ Lobby · ESP hidden"
+RoundLabel.TextColor3 = Color3.fromRGB(255, 180, 60)
+RoundLabel.Font = Enum.Font.GothamBold
+RoundLabel.TextScaled = true
+RoundLabel.ZIndex = 2
+RoundLabel.Parent = MainFrame
+Instance.new("UICorner", RoundLabel).CornerRadius = UDim.new(0, 8)
+
+task.spawn(function()
+    while RoundLabel.Parent do
+        if roundActive then
+            local count = 0
+            for _, objs in pairs(espObjects) do
+                if objs.hl and objs.hl.Enabled then count = count + 1 end
+            end
+            RoundLabel.Text = "✅ Round ACTIVE · " .. count .. " targets"
+            RoundLabel.TextColor3 = Color3.fromRGB(0, 255, 120)
+        else
+            RoundLabel.Text = "⏳ Lobby · ESP hidden"
+            RoundLabel.TextColor3 = Color3.fromRGB(255, 180, 60)
+        end
+        task.wait(0.25)
+    end
+end)
+
+local footer = Instance.new("TextLabel")
+footer.Size = UDim2.new(1, -20, 0, 22)
+footer.Position = UDim2.new(0, 10, 1, -40)
+footer.BackgroundTransparency = 1
+footer.Text = "v1.6  •  T = Toggle  •  H = Hold  •  Anti-Ban ON"
+footer.TextColor3 = Color3.fromRGB(120, 120, 160)
+footer.TextScaled = true
+footer.Font = Enum.Font.Gotham
+footer.ZIndex = 2
+footer.Parent = MainFrame
+
+print("✅ Shooter Script v1.6 загружен!")
+print("   • ESP работает ТОЛЬКО в раунде и только по врагам")
+print("   • Кнопка T/H рядом с клавишей = режим Toggle/Hold")
